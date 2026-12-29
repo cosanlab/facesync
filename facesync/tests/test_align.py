@@ -45,7 +45,7 @@ def record(show, offset, seconds, drift=0., snr=5., seed=1):
 @pytest.mark.parametrize('drift', [0., 1e-4, -1.3e-3])
 def test_offset_and_drift(show, target, tmp_path, offset, drift):
     f = save(tmp_path / 'cam.wav', record(show, offset, 500, drift))
-    a = align_recording(f, target)
+    a = align_recording(f, target, min_coverage=0)
     assert a.ok, a.problems
     assert abs(a.offset - offset) < .01
     assert abs(a.drift - drift) < 2e-5
@@ -56,7 +56,7 @@ def test_offset_and_drift(show, target, tmp_path, offset, drift):
 def test_noise_at_start(show, target, tmp_path):
     y = record(show, 6.2, 500)
     y[4 * RATE:4 * RATE + 800] += 60 * np.random.RandomState(2).randn(800)
-    a = align_recording(save(tmp_path / 'cam.wav', y), target)
+    a = align_recording(save(tmp_path / 'cam.wav', y), target, min_coverage=0)
     assert a.ok, a.problems
     assert abs(a.offset - 6.2) < .01
 
@@ -68,7 +68,7 @@ def split(show, tmp_path, gap):
 
 
 def test_split_recording(show, target, tmp_path):
-    a = align_recording(split(show, tmp_path, .04), target)
+    a = align_recording(split(show, tmp_path, .04), target, min_coverage=0)
     assert a.ok, a.problems
     assert abs(a.joins[0] - .04) < .01
     file, time = a.to_file_time([0., 100., 400., 599.])
@@ -88,9 +88,38 @@ def test_missing_section_is_reported(show, target, tmp_path):
 def test_file_after_the_show_is_not_a_problem(show, target, tmp_path):
     f = save(tmp_path / 'cam.wav', record(show, 5., 590))
     extra = save(tmp_path / 'after.wav', np.random.RandomState(3).randn(120 * RATE))
-    a = align_recording([f, extra], target)
+    a = align_recording([f, extra], target, min_coverage=0)
     assert np.isnan(a.starts[1])
     assert a.ok, a.problems
+
+
+def test_coverage(show, target, tmp_path):
+    a = align_recording(save(tmp_path / 'all.wav', record(show, 5., 610)), target)
+    assert a.ok, a.problems
+    assert abs(a.coverage - 1) < 1e-3
+    a = align_recording(save(tmp_path / 'early.wav', record(show, 5., 555)), target)
+    assert a.problems == ['covers only 91.7% of the target']
+    # Starts 30 s late and stops at 370 s; two files must not be counted twice
+    y = record(show, -30., 340)
+    parts = [save(tmp_path / 'one.wav', y[:200 * RATE]), save(tmp_path / 'two.wav', y[200 * RATE:])]
+    assert abs(align_recording(parts, target).coverage - 340 / 600.) < 1e-3
+
+
+def test_short_clip_is_flagged(show, target, tmp_path):
+    a = align_recording(save(tmp_path / 'cam.wav', record(show, -100., 32)), target, min_coverage=0)
+    assert abs(a.offset + 100) < .01
+    assert not a.ok and 'apart' in a.problems[0]
+
+
+def test_unmatched_file_does_not_hide_a_gap(show, target, tmp_path):
+    y = record(show, 5., 590)
+    files = [save(tmp_path / 'one.wav', y[:180 * RATE]),
+             save(tmp_path / 'two.wav', y[int(180.5 * RATE):360 * RATE]),
+             save(tmp_path / 'other.wav', np.random.RandomState(4).randn(120 * RATE))]
+    a = align_recording(files, target)
+    assert np.isnan(a.joins[1])
+    assert 'file 2 does not match' in a.problems
+    assert 'gap or overlap of 0.500 s between files' in a.problems
 
 
 def test_unrelated_audio_does_not_match(target, tmp_path):

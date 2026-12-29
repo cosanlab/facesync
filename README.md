@@ -73,10 +73,13 @@ results = fs.find_offset_windows(recordings=[['path/to/GOPR0001.MP4', 'path/to/G
 r = results[0]
 print(r.ok, r.problems)       # check this before using the result
 print(r.offset, r.drift)      # offset in seconds, drift as a fraction
+print(r.coverage)             # how much of the target was recorded, 0 to 1
 file, time = r.to_file_time([0, .1, .2])  # where to find each episode time in the videos
 ```
 
 Looking up frames with `to_file_time` keeps the original video quality. `trim_vids` re-encodes the video and applies the offset only, not the drift.
+
+A recording that covers less than 99% of the target is reported in `problems`. If yours are meant to cover only part of it, use `find_offset_windows(min_coverage=0)`.
 
 # FaceSync provides handy utilities for working with facial expression data.
 

@@ -144,12 +144,14 @@ class Alignment(object):
         joins: gap (positive) or overlap (negative) between consecutive files,
             in seconds
         max_residual: largest leftover error over the windows used, in seconds
+        coverage: fraction of the target that was recorded, from 0 to 1, counting
+            only files that could be matched
         ok: True if no problem was found
         problems: list of strings saying what to check
     """
 
     def __init__(self, files, durations, starts, drift, windows, joins,
-                 max_residual, problems):
+                 max_residual, coverage, problems):
         self.files = files
         self.durations = durations
         self.starts = starts
@@ -157,6 +159,7 @@ class Alignment(object):
         self.windows = windows
         self.joins = joins
         self.max_residual = max_residual
+        self.coverage = coverage
         self.problems = problems
 
     @property
@@ -200,10 +203,10 @@ class Alignment(object):
     def __repr__(self):
         if np.isnan(self.starts).all():
             return '<Alignment: no match>'
-        return '<Alignment: %s, offset %.3f s, drift %.1f ppm, %d/%d windows, max residual %.1f ms>' % (
+        return '<Alignment: %s, offset %.3f s, drift %.1f ppm, %d/%d windows, max residual %.1f ms, covers %.0f%%>' % (
             'ok' if self.ok else 'CHECK: ' + '; '.join(self.problems), self.offset,
             self.drift * 1e6, sum(w['used'] for w in self.windows),
-            len(self.windows), self.max_residual * 1e3)
+            len(self.windows), self.max_residual * 1e3, 100 * self.coverage)
 
 
 def _consensus(time, target, max_drift, tol=1.):
@@ -246,6 +249,16 @@ def _fit(file, time, target, max_drift):
     return starts, drift, residual
 
 
+def _coverage(starts, durations, drift, target_duration):
+    """Fraction of the target inside at least one matched file."""
+    covered, last = 0., 0.
+    for start, duration in sorted(zip(starts, durations)):
+        end = min(start + (1 + drift) * duration, target_duration)
+        covered += max(0., end - max(start, last))
+        last = max(last, end)
+    return covered / target_duration
+
+
 def _match_centre(clip, target, drift=0.):
     """Target time of the centre of a clip, after correcting it for drift."""
     if drift and len(clip) > 1:
@@ -269,7 +282,7 @@ def _select(windows, joined, min_quality, max_drift):
 
 
 def align_recording(files, target, n_windows=5, window=25, min_quality=1.3,
-                    max_drift=2e-3, tolerance=.1):
+                    max_drift=2e-3, tolerance=.1, min_coverage=.99):
     """Align one recording to the target.
 
     Args:
@@ -282,6 +295,8 @@ def align_recording(files, target, n_windows=5, window=25, min_quality=1.3,
         min_quality: windows with a lower match quality are ignored
         max_drift: largest plausible drift, as a fraction (2e-3 is 0.2%)
         tolerance: largest leftover error that is acceptable, in seconds
+        min_coverage: smallest fraction of the target that should have been
+            recorded. Use 0 if recordings are meant to cover only part of it.
 
     Returns:
         `Alignment`. Check `ok` and `problems` before using it.
@@ -317,7 +332,7 @@ def align_recording(files, target, n_windows=5, window=25, min_quality=1.3,
         good, fit = _select(windows, joined, min_quality, max_drift)
     starts = np.full(len(files), np.nan)
     if not good:
-        return Alignment(files, durations, starts, np.nan, windows, [], np.nan,
+        return Alignment(files, durations, starts, np.nan, windows, [], np.nan, 0.,
                          ['no part of the recording matches the target'])
 
     fitted, drift, residual = fit
@@ -332,6 +347,10 @@ def align_recording(files, target, n_windows=5, window=25, min_quality=1.3,
     problems = []
     if len(good) < 3:
         problems.append('only %d usable window(s)' % len(good))
+    # Windows that overlap say little more than one window
+    centres = [w['target_time'] for w in good]
+    if max(centres) - min(centres) < 2 * window:
+        problems.append('usable windows are only %.0f s apart' % (max(centres) - min(centres)))
     # A file recorded entirely before or after the target has nothing to match
     end = (1 + drift) * (joined + durations) + np.nanmedian(starts - (1 + drift) * joined)
     begin = end - (1 + drift) * np.array(durations)
@@ -340,12 +359,17 @@ def align_recording(files, target, n_windows=5, window=25, min_quality=1.3,
             problems.append('file %d does not match' % i)
     if max_residual > tolerance:
         problems.append('windows disagree by up to %.3f s' % max_residual)
-    if any(abs(j) > tolerance for j in joins):
-        problems.append('gap or overlap of %.3f s between files' % max(joins, key=abs))
+    known = [j for j in joins if not np.isnan(j)]
+    if any(abs(j) > tolerance for j in known):
+        problems.append('gap or overlap of %.3f s between files' % max(known, key=abs))
     if abs(drift) >= max_drift:
         problems.append('drift is at its limit')
+    matched = ~np.isnan(starts)
+    coverage = _coverage(starts[matched], np.array(durations)[matched], drift, target.duration)
+    if coverage < min_coverage:
+        problems.append('covers only %.1f%% of the target' % (100 * coverage))
     return Alignment(files, durations, starts, drift, windows, joins,
-                     max_residual, problems)
+                     max_residual, coverage, problems)
 
 
 def align_recordings(recordings, target, n_jobs=1, **kwargs):
