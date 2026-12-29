@@ -60,6 +60,24 @@ fs.find_offset_fft()
 print(fs.offsets)
 ```
 
+## Long or split recordings
+The methods above find one offset from one section of audio. For long recordings, or when the camera splits a recording into several files, use `find_offset_windows`. It matches several windows of audio, corrects for clock drift, and reports how well they agree. It reads audio straight from the videos, writes no files, and needs Python 3 and ffmpeg.
+
+```
+fs = facesync(video_files=['path/to/cam1.MP4', 'path/to/cam2.MP4'], target_audio='path/to/episode.wav')
+results = fs.find_offset_windows()
+
+# A recording split into two files
+results = fs.find_offset_windows(recordings=[['path/to/GOPR0001.MP4', 'path/to/GP010001.MP4']])
+
+r = results[0]
+print(r.ok, r.problems)       # check this before using the result
+print(r.offset, r.drift)      # offset in seconds, drift as a fraction
+file, time = r.to_file_time([0, .1, .2])  # where to find each episode time in the videos
+```
+
+Looking up frames with `to_file_time` keeps the original video quality. `trim_vids` re-encodes the video and applies the offset only, not the drift.
+
 # FaceSync provides handy utilities for working with facial expression data.
 
 ## Manually align the audios with AudioAligner.
