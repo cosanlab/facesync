@@ -424,6 +424,34 @@ class facesync(object):
             write_offset_to_file(afile, offset_d,header='dist_fps'+str(fps)+'_len'+str(length)+'_start'+str(search_start)+'_end'+str(search_end))
         return allds
 
+    def find_offset_windows(self, recordings=None, **kwargs):
+        '''
+        Find offsets by matching several windows of audio in each recording,
+        allowing for clock drift and recordings split into several files.
+        Reads audio straight from the videos and does not write any files.
+
+        Input
+        ------------
+        self.target_audio : Original audio to which other files will be aligned to
+        recordings : list with one entry per recording: a file, or a list of files
+            if the camera split the recording. Defaults to self.video_files, or
+            self.audio_files if there are no videos
+        **kwargs : passed to facesync.align.align_recordings, e.g. n_jobs, n_windows
+
+        Output
+        ------------
+        list of facesync.align.Alignment. self.offsets is set to the offset of the
+        first file of each recording. Check .ok on each result before trimming.
+        '''
+        from .align import align_recordings
+        assert(self.target_audio is not None), 'Target audio not specified'
+        if recordings is None:
+            recordings = self.video_files if self.video_files is not None else self.audio_files
+        assert(recordings is not None), 'No recordings specified'
+        out = align_recordings(recordings, self.target_audio, **kwargs)
+        self.offsets = [a.offset for a in out]
+        return out
+
     def resize_vids(self, resolution = 64, suffix = None,call = True, force=False):
         '''
         Resize videos.
