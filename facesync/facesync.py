@@ -11,6 +11,8 @@ __author__ = ["Jin Hyun Cheong"]
 __license__ = "MIT"
 
 import os
+import shutil
+import tempfile
 import numpy as np
 import subprocess
 import scipy.io.wavfile as wav
@@ -23,8 +25,31 @@ def _get_vid_resolution(vidFile):
     ]
     proc = subprocess.Popen(cmd,stdout=subprocess.PIPE)
     out = proc.communicate()[0]
-    out = out.split('\n')[:2]
+    out = out.decode().splitlines()[:2]
     return tuple([int(elem.split('=')[-1]) for elem in out])
+
+def _run_ffmpeg(args, outfile, call=True):
+    """ Runs ffmpeg, without a shell so that any path works.
+
+    If call is True, waits for it to finish and raises an error if it fails. The output
+    only gets its final name once it is complete, so a failure leaves any older file as it was.
+    If call is False, starts ffmpeg in the background and does not check the result.
+    """
+    infile = args[args.index('-i') + 1]
+    if os.path.realpath(infile) == os.path.realpath(outfile):
+        raise ValueError('Output would overwrite its own input: %s' % outfile)
+    if not call:
+        subprocess.Popen(['ffmpeg', '-y'] + args + [outfile])
+        return
+    root, ext = os.path.splitext(outfile)
+    partial = root + '.partial' + ext
+    try:
+        if subprocess.call(['ffmpeg', '-y'] + args + [partial]) != 0:
+            raise RuntimeError('ffmpeg could not create %s' % outfile)
+        os.replace(partial, outfile)
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
 
 def write_offset_to_file(afile, offset, header='offset'):
     '''
@@ -132,11 +157,7 @@ class facesync(object):
             outfile = os.path.join(path2fname,aname)
             self.audio_files.append(outfile)
             # cmd = ' '.join(["avconv", "-i", infile, "-y", "-vn", "-ac", "1","-ar",str(rate),"-f", "wav", outfile])
-            command = "ffmpeg -y -i " + infile + " -ab 128k -ac 2 -ar " +str(rate) +" -vn " + outfile
-            if call:
-                subprocess.call(command, shell=True)
-            else:
-                subprocess.Popen(command, shell=True)
+            _run_ffmpeg(['-i', infile, '-ab', '128k', '-ac', '2', '-ar', str(rate), '-vn'], outfile, call=call)
 
     def find_offset_cross(self,length = 10,search_start=0,verbose=True):
         '''
@@ -367,6 +388,8 @@ class facesync(object):
     def find_offset_dist(self,length=5,search_start=0,search_end=20,fps=44100,verbose=True):
         '''
         Find offset based on squared distance of audio wave.
+        Assumes the target and the recordings are about equally loud. If a recording
+        is much louder than the target, use one of the correlation methods instead.
 
         Input
         ------------
@@ -398,7 +421,8 @@ class facesync(object):
                 data0 = data0[:,0]
             if np.ndim(data1)>1:
                 data1 = data1[:,0]
-            to_compare = data0[0:rate0*length]
+            # Convert to float, squared differences do not fit in 16 bit integers
+            to_compare = data0[0:rate0*length].astype(float)
             try:
                 assert(data1.shape[0] - (searchtime+length)*rate0 >= 0)
             except:
@@ -413,7 +437,7 @@ class facesync(object):
                 except:
                     print("Shape mismatch at %s" %str(i))
                 try:
-                    ds.append(sum((to_compare-sample)**2))
+                    ds.append(np.sum((to_compare-sample)**2))
                     ts.append(i)
                 except:
                     pass
@@ -452,12 +476,10 @@ class facesync(object):
             else:
                 final_vidname = os.path.join(path2fname,vname.split('.')[0]+'_'+suffix+'.'+vname.split('.')[-1])
                 out.append(final_vidname)
-                command = 'ffmpeg -y -i ' + vidfile + ' -vf scale=-1:'+str(resolution)+' '+final_vidname
+                # -2 rounds the width to an even number, which h264 requires
+                args = ['-i', vidfile, '-vf', 'scale=-2:'+str(resolution)]
                 if not os.path.exists(final_vidname):
-                    if call:
-                        subprocess.call(command, shell=True)
-                    else:
-                        subprocess.Popen(command, shell=True)
+                    _run_ffmpeg(args, final_vidname, call=call)
         return out
 
     def concat_vids(self, final_vidname = None, resolution_fix=False, checkres=True):
@@ -491,28 +513,19 @@ class facesync(object):
                 else:
                     raise TypeError("Video files have different resolutions!")
 
-        # Create intermediate video files
-        tempfiles = str();
-        for i, vidfile in enumerate(self.video_files):
-            (path2fname, vname) = os.path.split(vidfile)
-            print("Joining video: %s" % (vname))
-            if len(tempfiles)!=0:
-                tempfiles = tempfiles+"|"
-            intermediatefile = os.path.join(path2fname,"intermediate"+str(i)+'.ts')
-            if not os.path.exists(intermediatefile):
-                command = "ffmpeg -i "+ vidfile +" -c copy -bsf:v h264_mp4toannexb -f mpegts " + intermediatefile
-                subprocess.call(command, shell=True)
-            tempfiles = tempfiles + intermediatefile
-
-        # Concatenate videos
-        command = 'ffmpeg -y -i "concat:' + tempfiles + '" -c copy -bsf:a aac_adtstoasc '+ self.final_vidname
-        subprocess.call(command, shell=True)
-        #remove intermediates
-        for i, vidfile in enumerate(self.video_files):
-            (path2fname, vname) = os.path.split(vidfile)
-            intermediatefile = os.path.join(path2fname,"intermediate"+str(i)+'.ts')
-            command = "rm -f " + intermediatefile
-            subprocess.call(command, shell=True)
+        # Join through intermediate files in a new folder next to the output, so
+        # files left over from another run are never picked up
+        tempdir = tempfile.mkdtemp(prefix='facesync_', dir=os.path.dirname(self.final_vidname) or '.')
+        try:
+            intermediates = []
+            for i, vidfile in enumerate(self.video_files):
+                print("Joining video: %s" % (os.path.split(vidfile)[1]))
+                intermediatefile = os.path.join(tempdir, 'intermediate'+str(i)+'.ts')
+                _run_ffmpeg(['-i', vidfile, '-c', 'copy', '-bsf:v', 'h264_mp4toannexb', '-f', 'mpegts'], intermediatefile)
+                intermediates.append(intermediatefile)
+            _run_ffmpeg(['-i', 'concat:'+'|'.join(intermediates), '-c', 'copy', '-bsf:a', 'aac_adtstoasc'], self.final_vidname)
+        finally:
+            shutil.rmtree(tempdir)
 
     def trim_vids(self,offsets = None, suffix = None,call=True):
         '''
@@ -538,9 +551,5 @@ class facesync(object):
             final_vidname = os.path.join(path2fname,vname.split('.')[0]+'_'+suffix+'.'+vname.split('.')[-1])
             # command = 'ffmpeg -y -ss ' + str(seconds) + ' -i ' + vidfile + ' -c copy ' + final_vidname
             # command = 'ffmpeg -y -ss ' + seconds.split('.')[0] + ' -i ' + vidfile + ' -ss 00:00:00.' + seconds.split('.')[1] + ' -c copy ' + final_vidname
-            command = 'ffmpeg -y -i ' + vidfile + ' -ss ' + str(seconds) + ' -crf 23 '  + final_vidname
+            _run_ffmpeg(['-i', vidfile, '-ss', seconds, '-crf', '23'], final_vidname, call=call)
             # command = 'ffmpeg -y -i ' + vidfile + ' -ss ' + str(seconds) + ' -vcodec libx264 -crf 23 -acodec copy '  + final_vidname
-            if call:
-                subprocess.call(command, shell=True)
-            else:
-                subprocess.Popen(command, shell=True)
