@@ -367,7 +367,8 @@ def align_recording(files, target, n_windows=5, window=25, min_quality=1.3,
     matched = ~np.isnan(starts)
     coverage = _coverage(starts[matched], np.array(durations)[matched], drift, target.duration)
     if coverage < min_coverage:
-        problems.append('covers only %.1f%% of the target' % (100 * coverage))
+        problems.append('covers only %.1f%% of the target, %.0f s missing' % (
+            100 * coverage, (1 - coverage) * target.duration))
     return Alignment(files, durations, starts, drift, windows, joins,
                      max_residual, coverage, problems)
 

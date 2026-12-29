@@ -98,7 +98,7 @@ def test_coverage(show, target, tmp_path):
     assert a.ok, a.problems
     assert abs(a.coverage - 1) < 1e-3
     a = align_recording(save(tmp_path / 'early.wav', record(show, 5., 555)), target)
-    assert a.problems == ['covers only 91.7% of the target']
+    assert a.problems == ['covers only 91.7% of the target, 50 s missing']
     # Starts 30 s late and stops at 370 s; two files must not be counted twice
     y = record(show, -30., 340)
     parts = [save(tmp_path / 'one.wav', y[:200 * RATE]), save(tmp_path / 'two.wav', y[200 * RATE:])]
